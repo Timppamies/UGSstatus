@@ -29,11 +29,14 @@ STALE_DAYS = 3
 TOPUP_OVERLAP_DAYS = 14
 LIVE_TTL = 6 * 3600  # cache for live API calls
 
-# Latvian energy supply security reserve held in Inčukalns. It is not part of
-# the stock that AGSI reports, so the app adds it on top. Each entry is
-# (first gas day it applies from, TWh); add a line if the reserve changes.
+# Latvian energy supply security reserve held in Inčukalns. It is already part
+# of the stock that AGSI reports (Conexus totals "including 1.8 TWh of energy
+# security reserves" match AGSI's figures), so it is NOT added on top: the app
+# only shows how much of the stock it is. Each entry is (first gas day it applies
+# from, TWh); add a line if the reserve changes. The reserve was in place from
+# December 2022.
 SECURITY_RESERVE = [
-    ("2022-01-01", 1.8),
+    ("2022-12-01", 1.8),
 ]
 
 # ------------------------------------------------------------- data loading
@@ -89,11 +92,10 @@ def reserve_on(days):
     return out
 
 
-def build_daily(rows, include_reserve=True):
+def build_daily(rows):
     cols = ["day", "status"] + list(FIELDS.values())
     if not rows:
-        return pd.DataFrame(columns=cols + ["agsi_stock_twh", "agsi_full_pct",
-                                            "reserve_twh"])
+        return pd.DataFrame(columns=cols + ["reserve_twh"])
     df = pd.DataFrame(rows, columns=cols)
     for c in FIELDS.values():
         df[c] = pd.to_numeric(df[c], errors="coerce")
@@ -102,14 +104,8 @@ def build_daily(rows, include_reserve=True):
     # Fill level: use AGSI's value, calculate it where only stock and capacity exist.
     calc = df["stock_twh"] / df["wgv_twh"] * 100
     df["full_pct"] = df["full_pct"].fillna(calc.where(df["wgv_twh"] > 0))
-    # Keep the figures as AGSI reports them, then add the security reserve.
-    df["agsi_stock_twh"] = df["stock_twh"]
-    df["agsi_full_pct"] = df["full_pct"]
-    df["reserve_twh"] = reserve_on(df["day"]) if include_reserve else 0.0
-    if include_reserve:
-        df["stock_twh"] = df["agsi_stock_twh"] + df["reserve_twh"]
-        with_reserve = df["stock_twh"] / df["wgv_twh"] * 100
-        df["full_pct"] = with_reserve.where(df["wgv_twh"] > 0, df["agsi_full_pct"])
+    # The security reserve is part of the AGSI stock: recorded, not added.
+    df["reserve_twh"] = reserve_on(df["day"])
     return df.set_index("date")
 
 
@@ -157,9 +153,10 @@ metric = st.sidebar.radio("Year comparison shows:",
                           ["Fill level (%)", "Gas in storage (TWh)"])
 months_to_show = st.sidebar.slider("Flow chart and table (months):", 3, 24, 12, 1)
 include_reserve = st.sidebar.checkbox(
-    "Include Latvian security reserve", value=True,
-    help="Adds the energy supply security reserve to the stock reported by "
-         "AGSI. Untick to see the AGSI figures as published.")
+    "Show Latvian security reserve", value=True,
+    help="Shows the energy supply security reserve as a reference line and a "
+         "table column. It is already included in the stock reported by AGSI, "
+         "so the figures themselves do not change.")
 if api_key and st.sidebar.button("Fetch latest from AGSI 🔄"):
     fetch_live.clear()
     # Kept for the session, so the live data stays when other settings change.
@@ -186,7 +183,7 @@ if failed:
         for f in failed:
             st.write(f)
 
-daily = build_daily(rows, include_reserve)
+daily = build_daily(rows)
 valid = daily.dropna(subset=["stock_twh"])
 if valid.empty:
     st.error("No storage data retrieved from AGSI.")
@@ -222,14 +219,10 @@ k[3].metric("Injection", fmt(last["injection_gwh"], "{:.1f} GWh/d"))
 k[4].metric("Withdrawal", fmt(last["withdrawal_gwh"], "{:.1f} GWh/d"))
 if include_reserve and last["reserve_twh"] > 0:
     st.caption(
-        f"Includes the Latvian energy supply security reserve of "
-        f"{last['reserve_twh']:.1f} TWh, which AGSI does not report. "
-        f"AGSI figures without it: {fmt(last['agsi_stock_twh'], '{:.1f} TWh')}, "
-        f"{fmt(last['agsi_full_pct'], '{:.1f} %')}."
+        f"Gas in storage as reported by AGSI. It includes the Latvian energy "
+        f"supply security reserve of {last['reserve_twh']:.1f} TWh, so "
+        f"{last['stock_twh'] - last['reserve_twh']:.1f} TWh is other gas."
     )
-elif not include_reserve:
-    st.caption("AGSI figures as published: the Latvian energy supply security "
-               "reserve is not included.")
 
 st.markdown("---")
 
@@ -397,16 +390,17 @@ with st.expander("Method and caveats"):
 **Source:** GIE AGSI+ (Aggregated Gas Storage Inventory), facility *UGS Incukalns*
 (`{FACILITY_EIC}`), operator AS Conexus Baltic Grid (`{COMPANY_EIC}`), daily data.
 
-- **Gas in storage:** TWh at the end of the gas day, as reported to AGSI, plus
-  the Latvian energy supply security reserve (see below).
+- **Gas in storage:** TWh at the end of the gas day, as reported to AGSI. It
+  includes the Latvian energy supply security reserve (see below).
 - **Fill level:** gas in storage divided by the working gas volume (technical
   capacity) published by AGSI.
 - **Security reserve:** the Latvian energy supply security reserve
-  ({SECURITY_RESERVE[-1][1]:.1f} TWh) is held in Inčukalns but is not part of the
-  stock in AGSI. The app adds it as a fixed amount on every day from
-  {SECURITY_RESERVE[0][0]}; the true amount and start date may differ, and reserves
-  that other countries hold in the storage are not added. Untick "Include Latvian
-  security reserve" in the sidebar to see the AGSI figures as published.
+  ({SECURITY_RESERVE[-1][1]:.1f} TWh) is held in Inčukalns and is already part of
+  the stock in AGSI: Conexus's published totals, which include it, match the AGSI
+  figures. The app does not add it; it shows it as a reference line and as the
+  "of which" column in the monthly table, as a fixed amount from
+  {SECURITY_RESERVE[0][0]}. Reserves that other countries hold in the storage are
+  not shown separately.
 - **Working gas volume** is set for each storage cycle and changes from year to
   year, so fill levels of different years are not measured against the same capacity.
 - **Injection and withdrawal:** GWh per gas day. The monthly table sums them to TWh.
