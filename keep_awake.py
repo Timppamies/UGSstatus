@@ -19,6 +19,7 @@ APPS = [
     "https://gasconsumptionfinbaltics.streamlit.app",
     "https://gasconsumptionpersector.streamlit.app",
     "https://kodinkulutus.streamlit.app",
+    "https://suksivoiteluopas.streamlit.app",
 ]
 
 WAKE_BUTTON = "button:has-text('get this app back up')"  # on the sleep page
